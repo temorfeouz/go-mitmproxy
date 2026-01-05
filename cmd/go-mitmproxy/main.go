@@ -26,6 +26,7 @@ type Config struct {
 	Debug        int      // debug mode: 1 - print debug log, 2 - show debug from
 	Dump         string   // dump filename
 	DumpLevel    int      // dump level: 0 - header, 1 - header + body
+	DumpPcap     string   // dump pcap filename
 	Upstream     string   // upstream proxy
 	UpstreamCert bool     // Connect to upstream server to look up certificate details. Default: True
 	MapRemote    string   // map remote config filename
@@ -130,6 +131,13 @@ func main() {
 	if config.Dump != "" {
 		dumper := addon.NewDumperWithFilename(config.Dump, config.DumpLevel)
 		p.AddAddon(dumper)
+	}
+
+	if config.DumpPcap != "" {
+		pcapDumper := addon.NewPcapDumper(config.DumpPcap)
+		if pcapDumper != nil {
+			p.AddAddon(pcapDumper)
+		}
 	}
 
 	log.Fatal(p.Start())
