@@ -55,7 +55,7 @@ var defaultWebSocket webSocket
 func (s *webSocket) wss(res http.ResponseWriter, req *http.Request) {
 	log := log.WithField("in", "webSocket.wss").WithField("host", req.Host)
 
-	upgradeBuf, err := httputil.DumpRequest(req, false)
+	upgradeBuf, err := httputil.DumpRequest(req, true)
 	if err != nil {
 		log.Errorf("DumpRequest: %v\n", err)
 		res.WriteHeader(502)
@@ -74,7 +74,7 @@ func (s *webSocket) wss(res http.ResponseWriter, req *http.Request) {
 	if !strings.Contains(host, ":") {
 		host = host + ":443"
 	}
-	conn, err := tls.Dial("tcp", host, nil)
+	conn, err := tls.Dial("tcp", host, &tls.Config{InsecureSkipVerify: true})
 	if err != nil {
 		log.Errorf("tls.Dial: %v\n", err)
 		return

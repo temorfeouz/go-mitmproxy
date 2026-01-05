@@ -16,6 +16,8 @@ import (
 )
 
 func main() {
+	insecure := true
+
 	// Create a self-signed CA for the server
 	ca, err := cert.NewSelfSignCAMemory()
 	if err != nil {
@@ -70,7 +72,7 @@ func main() {
 
 	// Start Client
 	go func() {
-		proxyURL, err := url.Parse("http://localhost:9080")
+		proxyURL, err := url.Parse("http://localhost:8082")
 		if err != nil {
 			log.Fatalf("Failed to parse proxy URL: %v", err)
 		}
@@ -83,8 +85,8 @@ func main() {
 			Transport: &http.Transport{
 				Proxy: http.ProxyURL(proxyURL),
 				TLSClientConfig: &tls.Config{
-					RootCAs: caCertPool,
-					// InsecureSkipVerify: true, // Uncomment if you want to skip verification
+					RootCAs:            caCertPool,
+					InsecureSkipVerify: insecure,
 				},
 			},
 		}
@@ -92,18 +94,22 @@ func main() {
 		payload := map[string]string{"message": "HELLO"}
 		jsonPayload, _ := json.Marshal(payload)
 
-		resp, err := client.Post("https://localhost:8443/", "application/json", bytes.NewBuffer(jsonPayload))
-		if err != nil {
-			log.Fatalf("Client failed to send request: %v", err)
-		}
-		defer resp.Body.Close()
+		for {
+			resp, err := client.Post("https://localhost:8443/", "application/json", bytes.NewBuffer(jsonPayload))
+			if err != nil {
+				log.Fatalf("Client failed to send request: %v", err)
+			}
+			defer resp.Body.Close()
 
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			log.Fatalf("Client failed to read response: %v", err)
-		}
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				log.Fatalf("Client failed to read response: %v", err)
+			}
 
-		fmt.Printf("Client received: %s\n", string(body))
+			fmt.Printf("Client received: %s\n", string(body))
+
+			time.Sleep(time.Second)
+		}
 	}()
 
 	// Keep the main goroutine running

@@ -56,6 +56,8 @@ func main() {
 		FullTimestamp: true,
 	})
 
+	log.Infof("Config: SslInsecure=%v", config.SslInsecure)
+
 	opts := &proxy.Options{
 		Debug:             config.Debug,
 		Addr:              config.Addr,

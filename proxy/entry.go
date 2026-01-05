@@ -25,6 +25,16 @@ func (l *wrapListener) Accept() (net.Conn, error) {
 	}
 
 	proxy := l.proxy
+
+	// Wrap connection for pcap dumping if applicable
+	for _, addon := range proxy.Addons {
+		if dumper, ok := addon.(interface {
+			WrapConn(net.Conn, bool) net.Conn
+		}); ok {
+			c = dumper.WrapConn(c, true) // true for client connection
+		}
+	}
+
 	wc := newWrapClientConn(c, proxy)
 	connCtx := newConnContext(wc, proxy)
 	wc.connCtx = connCtx
@@ -288,6 +298,15 @@ func (e *entry) directTransfer(res http.ResponseWriter, req *http.Request, f *Fl
 	}
 	defer conn.Close()
 
+	// Wrap connection for pcap dumping if applicable
+	for _, addon := range proxy.Addons {
+		if dumper, ok := addon.(interface {
+			WrapConn(net.Conn, bool) net.Conn
+		}); ok {
+			conn = dumper.WrapConn(conn, false) // false for server connection
+		}
+	}
+
 	cconn, err := e.establishConnection(res, f)
 	if err != nil {
 		log.Error(err)
@@ -312,6 +331,15 @@ func (e *entry) httpsDialFirstAttack(res http.ResponseWriter, req *http.Request,
 		return
 	}
 
+	// Wrap connection for pcap dumping if applicable
+	for _, addon := range proxy.Addons {
+		if dumper, ok := addon.(interface {
+			WrapConn(net.Conn, bool) net.Conn
+		}); ok {
+			conn = dumper.WrapConn(conn, false) // false for server connection
+		}
+	}
+
 	cconn, err := e.establishConnection(res, f)
 	if err != nil {
 		conn.Close()
@@ -327,7 +355,8 @@ func (e *entry) httpsDialFirstAttack(res http.ResponseWriter, req *http.Request,
 		return
 	}
 	if !helper.IsTls(peek) {
-		// todo: http, ws
+		// Not TLS, assume raw TCP/WebSocket and transfer directly
+		log.Debugf("Not TLS traffic detected for %v, transferring directly", req.Host)
 		transfer(log, conn, cconn)
 		cconn.Close()
 		conn.Close()
@@ -360,13 +389,24 @@ func (e *entry) httpsDialLazyAttack(res http.ResponseWriter, req *http.Request, 
 	}
 
 	if !helper.IsTls(peek) {
-		// todo: http, ws
+		// Not TLS, assume raw TCP/WebSocket and transfer directly
+		log.Debugf("Not TLS traffic detected for %v, transferring directly", req.Host)
 		conn, err := proxy.attacker.httpsDial(req.Context(), req)
 		if err != nil {
 			cconn.Close()
 			log.Error(err)
 			return
 		}
+
+		// Wrap connection for pcap dumping if applicable
+		for _, addon := range proxy.Addons {
+			if dumper, ok := addon.(interface {
+				WrapConn(net.Conn, bool) net.Conn
+			}); ok {
+				conn = dumper.WrapConn(conn, false) // false for server connection
+			}
+		}
+
 		transfer(log, conn, cconn)
 		conn.Close()
 		cconn.Close()

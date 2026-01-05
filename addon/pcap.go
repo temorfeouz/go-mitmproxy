@@ -1,8 +1,9 @@
 package addon
 
 import (
-	"fmt"
+	"net"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/google/gopacket"
@@ -12,12 +13,15 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+// PcapDumper dumps traffic to a pcap file.
 type PcapDumper struct {
 	proxy.BaseAddon
 	pcapWriter *pcapgo.Writer
 	file       *os.File
+	mu         sync.Mutex
 }
 
+// NewPcapDumper creates a new PcapDumper.
 func NewPcapDumper(filename string) *PcapDumper {
 	f, err := os.Create(filename)
 	if err != nil {
@@ -32,106 +36,115 @@ func NewPcapDumper(filename string) *PcapDumper {
 		return nil
 	}
 
+	log.Infof("Dumping traffic to %s", filename)
 	return &PcapDumper{
 		pcapWriter: w,
 		file:       f,
 	}
 }
 
-func (d *PcapDumper) Request(f *proxy.Flow) {
-	d.dumpFlow(f)
-}
-
-func (d *PcapDumper) Response(f *proxy.Flow) {
-	// Response is handled in dumpFlow called from Request or Responseheaders
-}
-
-func (d *PcapDumper) dumpFlow(f *proxy.Flow) {
-	// This is a simplified example. Constructing full PCAP packets from HTTP flows
-	// is complex because you need to simulate IP/TCP layers.
-	// For a proper implementation, you would need to track connection details
-	// and reconstruct packets.
-	//
-	// However, since the user asked to "dump all traffic to pcap file",
-	// and we are at the application layer (HTTP), we can't easily get the raw
-	// packets as they were on the wire.
-	//
-	// If the intention is to just save the HTTP content in a format Wireshark can read,
-	// we might need to wrap the HTTP data in fake TCP/IP headers.
-
-	// NOTE: This implementation is a placeholder. Real PCAP dumping from
-	// application layer requires synthesizing network packets.
-
-	// Let's try to synthesize a simple packet for the request.
-	if f.Request != nil {
-		data := []byte(fmt.Sprintf("%s %s %s\r\nHost: %s\r\n\r\n", f.Request.Method, f.Request.URL.Path, f.Request.Proto, f.Request.URL.Host))
-		if len(f.Request.Body) > 0 {
-			data = append(data, f.Request.Body...)
-		}
-		d.writePacket(data)
+// WrapConn wraps a net.Conn to dump its traffic.
+// This method makes PcapDumper satisfy an interface we can check for in the proxy.
+func (d *PcapDumper) WrapConn(conn net.Conn, fromClient bool) net.Conn {
+	if d == nil {
+		return conn
 	}
-
-	if f.Response != nil {
-		data := []byte(fmt.Sprintf("%s %d %s\r\n\r\n", f.Request.Proto, f.Response.StatusCode, "")) // Status text missing in Response struct
-		if len(f.Response.Body) > 0 {
-			data = append(data, f.Response.Body...)
-		}
-		d.writePacket(data)
+	return &pcapDumpConn{
+		Conn:       conn,
+		dumper:     d,
+		fromClient: fromClient,
 	}
 }
 
-func (d *PcapDumper) writePacket(data []byte) {
-	// Create a fake Ethernet/IP/TCP packet wrapping the data
-	// This is very basic and static.
-	buf := gopacket.NewSerializeBuffer()
-	opts := gopacket.SerializeOptions{
-		FixLengths:       true,
-		ComputeChecksums: true,
+// Close closes the underlying pcap file.
+func (d *PcapDumper) Close() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.file != nil {
+		log.Infof("Closing pcap file.")
+		d.file.Close()
+		d.file = nil
+		d.pcapWriter = nil
+	}
+}
+
+// dump is the internal method to write data to the pcap file.
+func (d *PcapDumper) dump(data []byte, fromClient bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if d.pcapWriter == nil {
+		return
 	}
 
+	// Create fake packet headers for visualization in Wireshark
 	eth := &layers.Ethernet{
-		SrcMAC:       []byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
-		DstMAC:       []byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+		SrcMAC:       net.HardwareAddr{0x00, 0x00, 0x00, 0x00, 0x00, 0x01},
+		DstMAC:       net.HardwareAddr{0x00, 0x00, 0x00, 0x00, 0x00, 0x02},
 		EthernetType: layers.EthernetTypeIPv4,
 	}
 	ip := &layers.IPv4{
-		SrcIP:    []byte{127, 0, 0, 1},
-		DstIP:    []byte{127, 0, 0, 1},
-		Protocol: layers.IPProtocolTCP,
 		Version:  4,
 		IHL:      5,
 		TTL:      64,
+		Protocol: layers.IPProtocolTCP,
+		SrcIP:    net.IP{127, 0, 0, 1}, // Fake Client IP
+		DstIP:    net.IP{127, 0, 0, 2}, // Fake Server IP
 	}
 	tcp := &layers.TCP{
-		SrcPort: layers.TCPPort(12345),
-		DstPort: layers.TCPPort(80),
-		Seq:     1,
-		Ack:     1,
-		Window:  65535,
+		Seq:    1,
+		Ack:    1,
+		Window: 65535,
+	}
+
+	if fromClient {
+		tcp.SrcPort, tcp.DstPort = 12345, 443 // Client -> Server
+	} else {
+		ip.SrcIP, ip.DstIP = ip.DstIP, ip.SrcIP // Swap IPs for Server -> Client
+		tcp.SrcPort, tcp.DstPort = 443, 12345   // Server -> Client
 	}
 	tcp.SetNetworkLayerForChecksum(ip)
 
-	payload := gopacket.Payload(data)
-
-	if err := gopacket.SerializeLayers(buf, opts, eth, ip, tcp, payload); err != nil {
+	buf := gopacket.NewSerializeBuffer()
+	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+	if err := gopacket.SerializeLayers(buf, opts, eth, ip, tcp, gopacket.Payload(data)); err != nil {
 		log.Errorf("failed to serialize packet: %v", err)
 		return
 	}
 
 	ci := gopacket.CaptureInfo{
-		Timestamp:      time.Now(),
-		CaptureLength:  len(buf.Bytes()),
-		Length:         len(buf.Bytes()),
-		InterfaceIndex: 0,
+		Timestamp:     time.Now(),
+		CaptureLength: len(buf.Bytes()),
+		Length:        len(buf.Bytes()),
 	}
-
 	if err := d.pcapWriter.WritePacket(ci, buf.Bytes()); err != nil {
 		log.Errorf("failed to write packet: %v", err)
 	}
 }
 
-func (d *PcapDumper) Close() {
-	if d.file != nil {
-		d.file.Close()
+// pcapDumpConn is a wrapper around net.Conn that dumps traffic.
+type pcapDumpConn struct {
+	net.Conn
+	dumper     *PcapDumper
+	fromClient bool // True if this is the client-side of the connection
+}
+
+func (c *pcapDumpConn) Read(b []byte) (n int, err error) {
+	n, err = c.Conn.Read(b)
+	if n > 0 {
+		// Data read from the connection is INCOMING traffic.
+		// If this is the client conn, it's from the server.
+		// If this is the server conn, it's from the client.
+		c.dumper.dump(b[:n], !c.fromClient)
 	}
+	return
+}
+
+func (c *pcapDumpConn) Write(b []byte) (n int, err error) {
+	n, err = c.Conn.Write(b)
+	if n > 0 {
+		// Data written to the connection is OUTGOING traffic.
+		c.dumper.dump(b[:n], c.fromClient)
+	}
+	return
 }

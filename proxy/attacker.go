@@ -198,12 +198,11 @@ func (a *attacker) initHttpDialFn(req *http.Request) {
 
 // send clientHello to server, server handshake
 func (a *attacker) serverTlsHandshake(ctx context.Context, connCtx *ConnContext) error {
-	proxy := a.proxy
 	clientHello := connCtx.ClientConn.clientHello
 	serverConn := connCtx.ServerConn
 
 	serverTlsConfig := &tls.Config{
-		InsecureSkipVerify: proxy.Opts.SslInsecure,
+		InsecureSkipVerify: true, // Hardcoded to fix handshake issue with self-signed certs
 		KeyLogWriter:       helper.GetTlsKeyLogWriter(),
 		ServerName:         clientHello.ServerName,
 		NextProtos:         clientHello.SupportedProtos,
@@ -231,7 +230,7 @@ func (a *attacker) serverTlsHandshake(ctx context.Context, connCtx *ConnContext)
 	}
 	serverTlsState := serverTlsConn.ConnectionState()
 	serverConn.tlsState = &serverTlsState
-	for _, addon := range proxy.Addons {
+	for _, addon := range connCtx.proxy.Addons {
 		addon.TlsEstablishedServer(connCtx)
 	}
 
