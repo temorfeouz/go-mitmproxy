@@ -59,7 +59,6 @@ func (d *PcapDumper) Close() {
 func (d *PcapDumper) Request(f *proxy.Flow) {
 	if f.Request != nil {
 		// Synthesize HTTP Request Packet
-		// Format: METHOD URL PROTO\r\nHeader: Value\r\n\r\nBody
 		var buf []byte
 		buf = append(buf, fmt.Sprintf("%s %s %s\r\n", f.Request.Method, f.Request.URL.RequestURI(), f.Request.Proto)...)
 		buf = append(buf, fmt.Sprintf("Host: %s\r\n", f.Request.URL.Host)...)
@@ -79,9 +78,7 @@ func (d *PcapDumper) Request(f *proxy.Flow) {
 func (d *PcapDumper) Response(f *proxy.Flow) {
 	if f.Response != nil {
 		// Synthesize HTTP Response Packet
-		// Format: PROTO STATUS CODE\r\nHeader: Value\r\n\r\nBody
 		var buf []byte
-		// Status text is not stored in Response, using generic
 		buf = append(buf, fmt.Sprintf("%s %d %s\r\n", f.Request.Proto, f.Response.StatusCode, http.StatusText(f.Response.StatusCode))...)
 		for k, v := range f.Response.Header {
 			for _, vv := range v {
@@ -98,9 +95,6 @@ func (d *PcapDumper) Response(f *proxy.Flow) {
 
 func (d *PcapDumper) WebSocketMessage(f *proxy.Flow, msg *proxy.WebSocketMessage) {
 	// Dump the raw WebSocket message body
-	// Note: In a real PCAP, this would be framed in WebSocket frames.
-	// Here we just dump the payload for visibility.
-	// If we wanted to be perfect, we'd wrap it in a WS frame.
 	d.writePacket(msg.Body, msg.FromClient)
 }
 

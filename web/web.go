@@ -247,3 +247,16 @@ func (web *WebAddon) sendMessageUntil(f *proxy.Flow, mType messageType) {
 	web.flowMessageState[f] = mType
 	web.flowMu.Unlock()
 }
+
+func (web *WebAddon) WebSocketMessage(f *proxy.Flow, msg *proxy.WebSocketMessage) {
+	// Dump the raw WebSocket message body
+	//.writePacket(msg.Body, msg.FromClient)
+	if msg.FromClient {
+		web.sendFlowMayWait(f, func() (*messageFlow, error) {
+			return newMessageFlow(messageTypeRequestWS, f)
+		})
+	}
+	web.sendFlowMayWait(f, func() (*messageFlow, error) {
+		return newMessageFlow(messageTypeResponseWS, f)
+	})
+}

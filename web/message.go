@@ -36,6 +36,8 @@ const (
 	messageTypeRequestBody  messageType = 2
 	messageTypeResponse     messageType = 3
 	messageTypeResponseBody messageType = 4
+	messageTypeRequestWS    messageType = 5
+	messageTypeResponseWS   messageType = 6
 
 	messageTypeChangeRequest  messageType = 11
 	messageTypeChangeResponse messageType = 12
@@ -93,6 +95,13 @@ func newMessageFlow(mType messageType, f *proxy.Flow) (*messageFlow, error) {
 		m["request"] = f.Request
 		m["connId"] = f.ConnContext.Id().String()
 		content, err = json.Marshal(m)
+	case messageTypeRequestWS:
+		mType = messageTypeRequest
+		m := make(map[string]interface{})
+		m["request"] = f.Request
+		m["connId"] = f.ConnContext.Id().String()
+		m["wsMessage"] = f.Messages
+		content, err = json.Marshal(m)
 	case messageTypeRequestBody:
 		content, err = f.Request.DecodedBody()
 	case messageTypeResponse:
@@ -101,6 +110,18 @@ func newMessageFlow(mType messageType, f *proxy.Flow) (*messageFlow, error) {
 			break
 		}
 		content, err = json.Marshal(f.Response)
+	case messageTypeResponseWS:
+		mType = messageTypeResponse
+		if f.Response == nil {
+			err = errors.New("no response")
+			break
+		}
+		m := make(map[string]interface{})
+		m["response"] = f.Response
+		m["wsMessage"] = f.Messages
+		//tmp, _ := json.Marshal(f.Messages)
+		//f.Response.Body = tmp
+		content, err = json.Marshal(m)
 	case messageTypeResponseBody:
 		if f.Response == nil {
 			err = errors.New("no response")

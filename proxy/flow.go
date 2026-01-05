@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+	"unicode/utf8"
 
 	uuid "github.com/satori/go.uuid"
 )
@@ -108,9 +109,34 @@ type WebSocketMessage struct {
 	Id         uuid.UUID `json:"id"`
 	FlowId     uuid.UUID `json:"flow_id"`
 	Type       int       `json:"type"`
-	Body       []byte    `json:"body"`
+	Body       []byte    `json:"-"` // Omit raw body from default marshalling
+	BodyString string    `json:"body"`
 	FromClient bool      `json:"from_client"`
 	Timestamp  time.Time `json:"timestamp"`
+}
+
+// Custom marshaller for WebSocketMessage
+func (m *WebSocketMessage) MarshalJSON() ([]byte, error) {
+	type Alias WebSocketMessage
+	body := ""
+	isText := utf8.Valid(m.Body)
+
+	if isText {
+		body = string(m.Body)
+	} else {
+		// For binary data, we can still use base64, but let's indicate it
+		// Or just show a placeholder. For now, let's just show a placeholder for simplicity.
+		// A better approach might be a separate field like `body_base64`.
+		body = "[binary data]"
+	}
+
+	return json.Marshal(&struct {
+		Body string `json:"body"`
+		*Alias
+	}{
+		Body:  body,
+		Alias: (*Alias)(m),
+	})
 }
 
 // flow
