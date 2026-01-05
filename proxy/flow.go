@@ -106,11 +106,11 @@ type Response struct {
 
 // WebSocketMessage represents a single WebSocket message.
 type WebSocketMessage struct {
-	Id         uuid.UUID `json:"id"`
-	FlowId     uuid.UUID `json:"flow_id"`
-	Type       int       `json:"type"`
-	Body       []byte    `json:"-"` // Omit raw body from default marshalling
-	BodyString string    `json:"body"`
+	Id     uuid.UUID `json:"id"`
+	FlowId uuid.UUID `json:"flow_id"`
+	Type   int       `json:"type"`
+	Body   []byte    `json:"body"` // Omit raw body from default marshalling
+	//BodyString string    `json:"body"`
 	FromClient bool      `json:"from_client"`
 	Timestamp  time.Time `json:"timestamp"`
 }
