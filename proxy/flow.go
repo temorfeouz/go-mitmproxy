@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"time"
 
 	uuid "github.com/satori/go.uuid"
 )
@@ -102,12 +103,23 @@ type Response struct {
 	close bool // connection close
 }
 
+// WebSocketMessage represents a single WebSocket message.
+type WebSocketMessage struct {
+	Id         uuid.UUID `json:"id"`
+	FlowId     uuid.UUID `json:"flow_id"`
+	Type       int       `json:"type"`
+	Body       []byte    `json:"body"`
+	FromClient bool      `json:"from_client"`
+	Timestamp  time.Time `json:"timestamp"`
+}
+
 // flow
 type Flow struct {
 	Id          uuid.UUID
 	ConnContext *ConnContext
 	Request     *Request
 	Response    *Response
+	Messages    []*WebSocketMessage
 
 	// https://docs.mitmproxy.org/stable/overview-features/#streaming
 	// 如果为 true，则不缓冲 Request.Body 和 Response.Body，且不进入之后的 Addon.Request 和 Addon.Response
@@ -118,8 +130,9 @@ type Flow struct {
 
 func newFlow() *Flow {
 	return &Flow{
-		Id:   uuid.NewV4(),
-		done: make(chan struct{}),
+		Id:       uuid.NewV4(),
+		Messages: make([]*WebSocketMessage, 0),
+		done:     make(chan struct{}),
 	}
 }
 
@@ -136,5 +149,6 @@ func (f *Flow) MarshalJSON() ([]byte, error) {
 	j["id"] = f.Id
 	j["request"] = f.Request
 	j["response"] = f.Response
+	j["messages"] = f.Messages
 	return json.Marshal(j)
 }

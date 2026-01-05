@@ -36,6 +36,9 @@ type Addon interface {
 	// The full HTTP response has been read.
 	Response(*Flow)
 
+	// A WebSocket message has been received.
+	WebSocketMessage(*Flow, *WebSocketMessage)
+
 	// Stream request body modifier
 	StreamRequestModifier(*Flow, io.Reader) io.Reader
 
@@ -44,6 +47,9 @@ type Addon interface {
 
 	// onAccessProxyServer
 	AccessProxyServer(req *http.Request, res http.ResponseWriter)
+
+	// Close is called when the proxy is shutting down.
+	Close()
 }
 
 // BaseAddon do nothing
@@ -58,9 +64,11 @@ func (addon *BaseAddon) Requestheaders(*Flow)                                   
 func (addon *BaseAddon) Request(*Flow)                                                {}
 func (addon *BaseAddon) Responseheaders(*Flow)                                        {}
 func (addon *BaseAddon) Response(*Flow)                                               {}
+func (addon *BaseAddon) WebSocketMessage(*Flow, *WebSocketMessage)                    {}
 func (addon *BaseAddon) StreamRequestModifier(f *Flow, in io.Reader) io.Reader        { return in }
 func (addon *BaseAddon) StreamResponseModifier(f *Flow, in io.Reader) io.Reader       { return in }
 func (addon *BaseAddon) AccessProxyServer(req *http.Request, res http.ResponseWriter) {}
+func (addon *BaseAddon) Close()                                                       {}
 
 // LogAddon log connection and flow
 type LogAddon struct {

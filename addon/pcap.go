@@ -1,7 +1,9 @@
 package addon
 
 import (
+	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"sync"
 	"time"
@@ -13,7 +15,7 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// PcapDumper dumps traffic to a pcap file.
+// PcapDumper dumps decrypted traffic to a pcap file.
 type PcapDumper struct {
 	proxy.BaseAddon
 	pcapWriter *pcapgo.Writer
@@ -36,27 +38,13 @@ func NewPcapDumper(filename string) *PcapDumper {
 		return nil
 	}
 
-	log.Infof("Dumping traffic to %s", filename)
+	log.Infof("Dumping decrypted traffic to %s", filename)
 	return &PcapDumper{
 		pcapWriter: w,
 		file:       f,
 	}
 }
 
-// WrapConn wraps a net.Conn to dump its traffic.
-// This method makes PcapDumper satisfy an interface we can check for in the proxy.
-func (d *PcapDumper) WrapConn(conn net.Conn, fromClient bool) net.Conn {
-	if d == nil {
-		return conn
-	}
-	return &pcapDumpConn{
-		Conn:       conn,
-		dumper:     d,
-		fromClient: fromClient,
-	}
-}
-
-// Close closes the underlying pcap file.
 func (d *PcapDumper) Close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -68,8 +56,56 @@ func (d *PcapDumper) Close() {
 	}
 }
 
-// dump is the internal method to write data to the pcap file.
-func (d *PcapDumper) dump(data []byte, fromClient bool) {
+func (d *PcapDumper) Request(f *proxy.Flow) {
+	if f.Request != nil {
+		// Synthesize HTTP Request Packet
+		// Format: METHOD URL PROTO\r\nHeader: Value\r\n\r\nBody
+		var buf []byte
+		buf = append(buf, fmt.Sprintf("%s %s %s\r\n", f.Request.Method, f.Request.URL.RequestURI(), f.Request.Proto)...)
+		buf = append(buf, fmt.Sprintf("Host: %s\r\n", f.Request.URL.Host)...)
+		for k, v := range f.Request.Header {
+			for _, vv := range v {
+				buf = append(buf, fmt.Sprintf("%s: %s\r\n", k, vv)...)
+			}
+		}
+		buf = append(buf, "\r\n"...)
+		if len(f.Request.Body) > 0 {
+			buf = append(buf, f.Request.Body...)
+		}
+		d.writePacket(buf, true) // From Client
+	}
+}
+
+func (d *PcapDumper) Response(f *proxy.Flow) {
+	if f.Response != nil {
+		// Synthesize HTTP Response Packet
+		// Format: PROTO STATUS CODE\r\nHeader: Value\r\n\r\nBody
+		var buf []byte
+		// Status text is not stored in Response, using generic
+		buf = append(buf, fmt.Sprintf("%s %d %s\r\n", f.Request.Proto, f.Response.StatusCode, http.StatusText(f.Response.StatusCode))...)
+		for k, v := range f.Response.Header {
+			for _, vv := range v {
+				buf = append(buf, fmt.Sprintf("%s: %s\r\n", k, vv)...)
+			}
+		}
+		buf = append(buf, "\r\n"...)
+		if len(f.Response.Body) > 0 {
+			buf = append(buf, f.Response.Body...)
+		}
+		d.writePacket(buf, false) // From Server
+	}
+}
+
+func (d *PcapDumper) WebSocketMessage(f *proxy.Flow, msg *proxy.WebSocketMessage) {
+	// Dump the raw WebSocket message body
+	// Note: In a real PCAP, this would be framed in WebSocket frames.
+	// Here we just dump the payload for visibility.
+	// If we wanted to be perfect, we'd wrap it in a WS frame.
+	d.writePacket(msg.Body, msg.FromClient)
+}
+
+// writePacket writes data as a TCP packet
+func (d *PcapDumper) writePacket(data []byte, fromClient bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -77,7 +113,7 @@ func (d *PcapDumper) dump(data []byte, fromClient bool) {
 		return
 	}
 
-	// Create fake packet headers for visualization in Wireshark
+	// Create fake packet headers
 	eth := &layers.Ethernet{
 		SrcMAC:       net.HardwareAddr{0x00, 0x00, 0x00, 0x00, 0x00, 0x01},
 		DstMAC:       net.HardwareAddr{0x00, 0x00, 0x00, 0x00, 0x00, 0x02},
@@ -88,8 +124,8 @@ func (d *PcapDumper) dump(data []byte, fromClient bool) {
 		IHL:      5,
 		TTL:      64,
 		Protocol: layers.IPProtocolTCP,
-		SrcIP:    net.IP{127, 0, 0, 1}, // Fake Client IP
-		DstIP:    net.IP{127, 0, 0, 2}, // Fake Server IP
+		SrcIP:    net.IP{127, 0, 0, 1},
+		DstIP:    net.IP{127, 0, 0, 2},
 	}
 	tcp := &layers.TCP{
 		Seq:    1,
@@ -98,10 +134,10 @@ func (d *PcapDumper) dump(data []byte, fromClient bool) {
 	}
 
 	if fromClient {
-		tcp.SrcPort, tcp.DstPort = 12345, 443 // Client -> Server
+		tcp.SrcPort, tcp.DstPort = 12345, 443
 	} else {
-		ip.SrcIP, ip.DstIP = ip.DstIP, ip.SrcIP // Swap IPs for Server -> Client
-		tcp.SrcPort, tcp.DstPort = 443, 12345   // Server -> Client
+		ip.SrcIP, ip.DstIP = ip.DstIP, ip.SrcIP
+		tcp.SrcPort, tcp.DstPort = 443, 12345
 	}
 	tcp.SetNetworkLayerForChecksum(ip)
 
@@ -120,31 +156,4 @@ func (d *PcapDumper) dump(data []byte, fromClient bool) {
 	if err := d.pcapWriter.WritePacket(ci, buf.Bytes()); err != nil {
 		log.Errorf("failed to write packet: %v", err)
 	}
-}
-
-// pcapDumpConn is a wrapper around net.Conn that dumps traffic.
-type pcapDumpConn struct {
-	net.Conn
-	dumper     *PcapDumper
-	fromClient bool // True if this is the client-side of the connection
-}
-
-func (c *pcapDumpConn) Read(b []byte) (n int, err error) {
-	n, err = c.Conn.Read(b)
-	if n > 0 {
-		// Data read from the connection is INCOMING traffic.
-		// If this is the client conn, it's from the server.
-		// If this is the server conn, it's from the client.
-		c.dumper.dump(b[:n], !c.fromClient)
-	}
-	return
-}
-
-func (c *pcapDumpConn) Write(b []byte) (n int, err error) {
-	n, err = c.Conn.Write(b)
-	if n > 0 {
-		// Data written to the connection is OUTGOING traffic.
-		c.dumper.dump(b[:n], c.fromClient)
-	}
-	return
 }
