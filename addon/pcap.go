@@ -119,47 +119,61 @@ func (d *PcapDumper) writePacket(data []byte, fromClient bool) {
 		return
 	}
 
-	// Create fake packet headers
-	eth := &layers.Ethernet{
-		SrcMAC:       net.HardwareAddr{0x00, 0x00, 0x00, 0x00, 0x00, 0x01},
-		DstMAC:       net.HardwareAddr{0x00, 0x00, 0x00, 0x00, 0x00, 0x02},
-		EthernetType: layers.EthernetTypeIPv4,
-	}
-	ip := &layers.IPv4{
-		Version:  4,
-		IHL:      5,
-		TTL:      64,
-		Protocol: layers.IPProtocolTCP,
-		SrcIP:    net.IP{127, 0, 0, 1},
-		DstIP:    net.IP{127, 0, 0, 2},
-	}
-	tcp := &layers.TCP{
-		Seq:    1,
-		Ack:    1,
-		Window: 65535,
-	}
+	// Max packet size for standard Ethernet is 1500 bytes.
+	// PCAP max snapshot length is typically 65535 or 262144.
+	// We'll split data into chunks of 65000 bytes to be safe and efficient.
+	const maxChunkSize = 65535
 
-	if fromClient {
-		tcp.SrcPort, tcp.DstPort = 12345, 443
-	} else {
-		ip.SrcIP, ip.DstIP = ip.DstIP, ip.SrcIP
-		tcp.SrcPort, tcp.DstPort = 443, 12345
-	}
-	tcp.SetNetworkLayerForChecksum(ip)
+	for len(data) > 0 {
+		chunkSize := len(data)
+		if chunkSize > maxChunkSize {
+			chunkSize = maxChunkSize
+		}
+		chunk := data[:chunkSize]
+		data = data[chunkSize:]
 
-	buf := gopacket.NewSerializeBuffer()
-	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
-	if err := gopacket.SerializeLayers(buf, opts, eth, ip, tcp, gopacket.Payload(data)); err != nil {
-		log.Errorf("failed to serialize packet: %v", err)
-		return
-	}
+		// Create fake packet headers
+		eth := &layers.Ethernet{
+			SrcMAC:       net.HardwareAddr{0x00, 0x00, 0x00, 0x00, 0x00, 0x01},
+			DstMAC:       net.HardwareAddr{0x00, 0x00, 0x00, 0x00, 0x00, 0x02},
+			EthernetType: layers.EthernetTypeIPv4,
+		}
+		ip := &layers.IPv4{
+			Version:  4,
+			IHL:      5,
+			TTL:      64,
+			Protocol: layers.IPProtocolTCP,
+			SrcIP:    net.IP{127, 0, 0, 1},
+			DstIP:    net.IP{127, 0, 0, 2},
+		}
+		tcp := &layers.TCP{
+			Seq:    1,
+			Ack:    1,
+			Window: 65535,
+		}
 
-	ci := gopacket.CaptureInfo{
-		Timestamp:     time.Now(),
-		CaptureLength: len(buf.Bytes()),
-		Length:        len(buf.Bytes()),
-	}
-	if err := d.pcapWriter.WritePacket(ci, buf.Bytes()); err != nil {
-		log.Errorf("failed to write packet: %v", err)
+		if fromClient {
+			tcp.SrcPort, tcp.DstPort = 12345, 443
+		} else {
+			ip.SrcIP, ip.DstIP = ip.DstIP, ip.SrcIP
+			tcp.SrcPort, tcp.DstPort = 443, 12345
+		}
+		tcp.SetNetworkLayerForChecksum(ip)
+
+		buf := gopacket.NewSerializeBuffer()
+		opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+		if err := gopacket.SerializeLayers(buf, opts, eth, ip, tcp, gopacket.Payload(chunk)); err != nil {
+			log.Errorf("failed to serialize packet: %v", err)
+			return
+		}
+
+		ci := gopacket.CaptureInfo{
+			Timestamp:     time.Now(),
+			CaptureLength: len(buf.Bytes()),
+			Length:        len(buf.Bytes()),
+		}
+		if err := d.pcapWriter.WritePacket(ci, buf.Bytes()); err != nil {
+			log.Errorf("failed to write packet: %v", err)
+		}
 	}
 }
