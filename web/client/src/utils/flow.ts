@@ -16,12 +16,27 @@ export interface IRequest {
 export interface IFlowRequest {
   connId: string
   request: IRequest
+  messages?: IWebSocketMessage[]
 }
 
 export interface IResponse {
   statusCode: number
   header: Header
   body?: ArrayBuffer
+}
+
+export interface IFlowResponse {
+  response: IResponse
+  messages?: IWebSocketMessage[]
+}
+
+export interface IWebSocketMessage {
+  id: string
+  flow_id: string
+  type: number
+  body: string
+  from_client: boolean
+  timestamp: string
 }
 
 export interface IPreviewBody {
@@ -50,6 +65,7 @@ export class Flow {
   public waitIntercept!: boolean
   public request!: IRequest
   public response: IResponse | null = null
+  public messages: IWebSocketMessage[] = []
 
   public url!: URL
   private path!: string
@@ -100,6 +116,9 @@ export class Flow {
     const flowRequestMsg = msg.content as IFlowRequest
     this.connId = flowRequestMsg.connId
     this.request = flowRequestMsg.request
+    if (flowRequestMsg.messages) {
+      this.messages = flowRequestMsg.messages
+    }
 
     let rawUrl = this.request.url
     if (rawUrl.startsWith('//')) rawUrl = 'http:' + rawUrl
@@ -123,7 +142,19 @@ export class Flow {
   public addResponse(msg: IMessage): Flow {
     this.status = MessageType.RESPONSE
     this.waitIntercept = msg.waitIntercept
-    this.response = msg.content as IResponse
+
+    // Check if content is IFlowResponse or IResponse
+    // The backend sends IFlowResponse structure for RESPONSE type now
+    const content = msg.content as any
+    if (content.response) {
+      this.response = content.response as IResponse
+      if (content.messages) {
+        this.messages = content.messages
+      }
+    } else {
+      // Fallback for legacy or direct IResponse
+      this.response = msg.content as IResponse
+    }
 
     if (this.response && this.response.header) {
       if (hasHeader(this.response.header, 'Content-Type')) {
@@ -157,6 +188,11 @@ export class Flow {
       this._size = this.response.body.byteLength
       this.size = getSize(this._size)
     }
+    return this
+  }
+
+  public addWebSocketMessage(msg: IMessage): Flow {
+    this.messages.push(msg.content as unknown as IWebSocketMessage)
     return this
   }
 

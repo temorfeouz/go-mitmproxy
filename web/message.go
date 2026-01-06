@@ -13,7 +13,7 @@ import (
 
 // message:
 
-// type: 0/1/2/3/4/5
+// type: 0/1/2/3/4/5/6
 // messageFlow
 // version 1 byte + type 1 byte + id 36 byte + waitIntercept 1 byte + content left bytes
 
@@ -30,14 +30,13 @@ const messageVersion = 2
 type messageType byte
 
 const (
-	messageTypeConn         messageType = 0
-	messageTypeConnClose    messageType = 5
-	messageTypeRequest      messageType = 1
-	messageTypeRequestBody  messageType = 2
-	messageTypeResponse     messageType = 3
-	messageTypeResponseBody messageType = 4
-	messageTypeRequestWS    messageType = 5
-	messageTypeResponseWS   messageType = 6
+	messageTypeConn             messageType = 0
+	messageTypeConnClose        messageType = 5
+	messageTypeRequest          messageType = 1
+	messageTypeRequestBody      messageType = 2
+	messageTypeResponse         messageType = 3
+	messageTypeResponseBody     messageType = 4
+	messageTypeWebSocketMessage messageType = 6 // New type
 
 	messageTypeChangeRequest  messageType = 11
 	messageTypeChangeResponse messageType = 12
@@ -54,6 +53,7 @@ var allMessageTypes = []messageType{
 	messageTypeRequestBody,
 	messageTypeResponse,
 	messageTypeResponseBody,
+	messageTypeWebSocketMessage,
 	messageTypeChangeRequest,
 	messageTypeChangeResponse,
 	messageTypeDropRequest,
@@ -94,13 +94,7 @@ func newMessageFlow(mType messageType, f *proxy.Flow) (*messageFlow, error) {
 		m := make(map[string]interface{})
 		m["request"] = f.Request
 		m["connId"] = f.ConnContext.Id().String()
-		content, err = json.Marshal(m)
-	case messageTypeRequestWS:
-		mType = messageTypeRequest
-		m := make(map[string]interface{})
-		m["request"] = f.Request
-		m["connId"] = f.ConnContext.Id().String()
-		m["wsMessage"] = f.Messages
+		m["messages"] = f.Messages // Include messages in request
 		content, err = json.Marshal(m)
 	case messageTypeRequestBody:
 		content, err = f.Request.DecodedBody()
@@ -109,18 +103,9 @@ func newMessageFlow(mType messageType, f *proxy.Flow) (*messageFlow, error) {
 			err = errors.New("no response")
 			break
 		}
-		content, err = json.Marshal(f.Response)
-	case messageTypeResponseWS:
-		mType = messageTypeResponse
-		if f.Response == nil {
-			err = errors.New("no response")
-			break
-		}
 		m := make(map[string]interface{})
 		m["response"] = f.Response
-		m["wsMessage"] = f.Messages
-		//tmp, _ := json.Marshal(f.Messages)
-		//f.Response.Body = tmp
+		m["messages"] = f.Messages // Include messages in response
 		content, err = json.Marshal(m)
 	case messageTypeResponseBody:
 		if f.Response == nil {
@@ -139,6 +124,18 @@ func newMessageFlow(mType messageType, f *proxy.Flow) (*messageFlow, error) {
 	return &messageFlow{
 		mType:   mType,
 		id:      id,
+		content: content,
+	}, nil
+}
+
+func newWebSocketMessageFlow(msg *proxy.WebSocketMessage) (*messageFlow, error) {
+	content, err := json.Marshal(msg)
+	if err != nil {
+		return nil, err
+	}
+	return &messageFlow{
+		mType:   messageTypeWebSocketMessage,
+		id:      msg.FlowId,
 		content: content,
 	}, nil
 }

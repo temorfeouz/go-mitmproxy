@@ -253,10 +253,10 @@ func (web *WebAddon) WebSocketMessage(f *proxy.Flow, msg *proxy.WebSocketMessage
 	//.writePacket(msg.Body, msg.FromClient)
 	if msg.FromClient {
 		web.sendFlowMayWait(f, func() (*messageFlow, error) {
-			return newMessageFlow(messageTypeRequestWS, f)
+			return newMessageFlow(messageTypeRequest, f)
 		})
 	}
 	web.sendFlowMayWait(f, func() (*messageFlow, error) {
-		return newMessageFlow(messageTypeResponseWS, f)
+		return newMessageFlow(messageTypeResponse, f)
 	})
 }
