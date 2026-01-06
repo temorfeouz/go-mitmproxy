@@ -133,6 +133,7 @@ func (a *attacker) serveConn(clientTlsConn *tls.Conn, connCtx *ConnContext) {
 		return
 	}
 
+	// Fallback for non-HTTP/2 protocols (including HTTP/1.1 and raw TCP)
 	a.listener.accept(&attackerConn{
 		Conn:    clientTlsConn,
 		connCtx: connCtx,
@@ -406,6 +407,126 @@ func (a *attacker) httpsLazyAttack(ctx context.Context, cconn net.Conn, req *htt
 
 	// will go to attacker.ServeHTTP
 	a.initHttpsDialFn(req)
+	a.serveConn(clientTlsConn, connCtx)
+}
+
+func (a *attacker) handleDirectTlsConnection(cconn net.Conn, connCtx *ConnContext) {
+	log := log.WithFields(log.Fields{
+		"in":   "Proxy.attacker.handleDirectTlsConnection",
+		"host": cconn.RemoteAddr().String(),
+	})
+
+	var clientHello *tls.ClientHelloInfo
+	clientHelloChan := make(chan *tls.ClientHelloInfo)
+	serverTlsStateChan := make(chan *tls.ConnectionState)
+	errChan1 := make(chan error, 1)
+	errChan2 := make(chan error, 1)
+	clientHandshakeDoneChan := make(chan struct{})
+
+	// 1. Start Client TLS Handshake to get SNI
+	clientTlsConn := tls.Server(cconn, &tls.Config{
+		SessionTicketsDisabled: true,
+		KeyLogWriter:           helper.GetTlsKeyLogWriter(),
+		GetConfigForClient: func(chi *tls.ClientHelloInfo) (*tls.Config, error) {
+			clientHelloChan <- chi
+			nextProtos := make([]string, 0)
+
+			// Wait for server handshake to finish to get negotiated protocol
+			select {
+			case err := <-errChan2:
+				return nil, err
+			case serverTlsState := <-serverTlsStateChan:
+				if serverTlsState.NegotiatedProtocol != "" {
+					nextProtos = append([]string{serverTlsState.NegotiatedProtocol}, nextProtos...)
+				}
+			}
+
+			c, err := a.ca.GetCert(chi.ServerName)
+			if err != nil {
+				return nil, err
+			}
+			return &tls.Config{
+				SessionTicketsDisabled: true,
+				Certificates:           []tls.Certificate{*c},
+				NextProtos:             nextProtos,
+				KeyLogWriter:           helper.GetTlsKeyLogWriter(),
+			}, nil
+		},
+	})
+
+	ctx := context.Background()
+
+	go func() {
+		if err := clientTlsConn.HandshakeContext(ctx); err != nil {
+			errChan1 <- err
+			return
+		}
+		close(clientHandshakeDoneChan)
+	}()
+
+	// 2. Wait for ClientHello to get SNI
+	select {
+	case err := <-errChan1:
+		cconn.Close()
+		log.Error(err)
+		return
+	case clientHello = <-clientHelloChan:
+	}
+	connCtx.ClientConn.clientHello = clientHello
+
+	// 3. Connect to Upstream Server using SNI
+	if clientHello.ServerName == "" {
+		log.Error("SNI is empty, cannot determine upstream host")
+		cconn.Close()
+		return
+	}
+
+	upstreamHost := clientHello.ServerName
+	if !strings.Contains(upstreamHost, ":") {
+		upstreamHost += ":443"
+	}
+
+	plainConn, err := net.Dial("tcp", upstreamHost)
+	if err != nil {
+		log.Errorf("Failed to dial upstream %s: %v", upstreamHost, err)
+		cconn.Close()
+		errChan2 <- err
+		return
+	}
+
+	serverConn := newServerConn()
+	serverConn.Address = upstreamHost
+	serverConn.Conn = &wrapServerConn{
+		Conn:    plainConn,
+		proxy:   a.proxy,
+		connCtx: connCtx,
+	}
+	connCtx.ServerConn = serverConn
+	for _, addon := range connCtx.proxy.Addons {
+		addon.ServerConnected(connCtx)
+	}
+
+	// 4. Perform Server TLS Handshake
+	if err := a.serverTlsHandshake(ctx, connCtx); err != nil {
+		cconn.Close()
+		serverConn.Conn.Close()
+		errChan2 <- err
+		log.Error(err)
+		return
+	}
+	serverTlsStateChan <- connCtx.ServerConn.tlsState
+
+	// 5. Wait for Client Handshake to finish
+	select {
+	case err := <-errChan1:
+		cconn.Close()
+		serverConn.Conn.Close()
+		log.Error(err)
+		return
+	case <-clientHandshakeDoneChan:
+	}
+
+	// 6. Serve the connection
 	a.serveConn(clientTlsConn, connCtx)
 }
 

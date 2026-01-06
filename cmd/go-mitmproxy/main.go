@@ -61,7 +61,7 @@ func main() {
 	opts := &proxy.Options{
 		Debug:             config.Debug,
 		Addr:              config.Addr,
-		StreamLargeBodies: 1024 * 1024 * 5,
+		StreamLargeBodies: 1024 * 1024 * 5000,
 		SslInsecure:       config.SslInsecure,
 		CaRootPath:        config.CertPath,
 		Upstream:          config.Upstream,

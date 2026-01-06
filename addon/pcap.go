@@ -68,8 +68,14 @@ func (d *PcapDumper) Request(f *proxy.Flow) {
 			}
 		}
 		buf = append(buf, "\r\n"...)
-		if len(f.Request.Body) > 0 {
-			buf = append(buf, f.Request.Body...)
+
+		tmp, err := f.Request.DecodedBody()
+		if err != nil {
+			log.Errorf("failed to decode request body: %v", err)
+		}
+
+		if len(tmp) > 0 {
+			buf = append(buf, tmp...)
 		}
 		d.writePacket(buf, true) // From Client
 	}
@@ -86,8 +92,14 @@ func (d *PcapDumper) Response(f *proxy.Flow) {
 			}
 		}
 		buf = append(buf, "\r\n"...)
-		if len(f.Response.Body) > 0 {
-			buf = append(buf, f.Response.Body...)
+
+		tmp, err := f.Response.DecodedBody()
+		if err != nil {
+			log.Errorf("failed to decode response body: %v", err)
+		}
+
+		if len(tmp) > 0 {
+			buf = append(buf, tmp...)
 		}
 		d.writePacket(buf, false) // From Server
 	}

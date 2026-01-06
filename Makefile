@@ -4,6 +4,9 @@ all: mitmproxy
 mitmproxy:
 	go build -o go-mitmproxy cmd/go-mitmproxy/*.go
 
+mitmproxy-arm:
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -o go-mitmproxy_arm cmd/go-mitmproxy/*.go
+
 .PHONY: dummycert
 dummycert:
 	go build -o dummycert cmd/dummycert/main.go

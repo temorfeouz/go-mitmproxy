@@ -95,6 +95,9 @@ func main() {
 		jsonPayload, _ := json.Marshal(payload)
 
 		for {
+			client.Get("https://itc.ua")
+			log.Println("!!")
+			return
 			resp, err := client.Post("https://localhost:8443/", "application/json", bytes.NewBuffer(jsonPayload))
 			if err != nil {
 				log.Fatalf("Client failed to send request: %v", err)
