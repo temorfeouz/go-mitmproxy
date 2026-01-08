@@ -57,6 +57,13 @@ func (d *PcapDumper) Close() {
 }
 
 func (d *PcapDumper) Request(f *proxy.Flow) {
+	// Disable raw dump on client connection as we are handling it as HTTP
+	if f.ConnContext.ClientConn != nil && f.ConnContext.ClientConn.Conn != nil {
+		if rd, ok := f.ConnContext.ClientConn.Conn.(interface{ DisableRawDump() }); ok {
+			rd.DisableRawDump()
+		}
+	}
+
 	if f.Request != nil {
 		// Synthesize HTTP Request Packet
 		var buf []byte
@@ -82,6 +89,13 @@ func (d *PcapDumper) Request(f *proxy.Flow) {
 }
 
 func (d *PcapDumper) Response(f *proxy.Flow) {
+	// Disable raw dump on server connection
+	if f.ConnContext.ServerConn != nil && f.ConnContext.ServerConn.Conn != nil {
+		if rd, ok := f.ConnContext.ServerConn.Conn.(interface{ DisableRawDump() }); ok {
+			rd.DisableRawDump()
+		}
+	}
+
 	if f.Response != nil {
 		// Synthesize HTTP Response Packet
 		var buf []byte
@@ -106,6 +120,18 @@ func (d *PcapDumper) Response(f *proxy.Flow) {
 }
 
 func (d *PcapDumper) WebSocketMessage(f *proxy.Flow, msg *proxy.WebSocketMessage) {
+	// Disable raw dump if not already disabled
+	if f.ConnContext.ClientConn != nil && f.ConnContext.ClientConn.Conn != nil {
+		if rd, ok := f.ConnContext.ClientConn.Conn.(interface{ DisableRawDump() }); ok {
+			rd.DisableRawDump()
+		}
+	}
+	if f.ConnContext.ServerConn != nil && f.ConnContext.ServerConn.Conn != nil {
+		if rd, ok := f.ConnContext.ServerConn.Conn.(interface{ DisableRawDump() }); ok {
+			rd.DisableRawDump()
+		}
+	}
+
 	// Dump the raw WebSocket message body
 	d.writePacket(msg.Body, msg.FromClient)
 }
@@ -119,9 +145,6 @@ func (d *PcapDumper) writePacket(data []byte, fromClient bool) {
 		return
 	}
 
-	// Max packet size for standard Ethernet is 1500 bytes.
-	// PCAP max snapshot length is typically 65535 or 262144.
-	// We'll split data into chunks of 65000 bytes to be safe and efficient.
 	const maxChunkSize = 65535
 
 	for len(data) > 0 {
@@ -132,7 +155,6 @@ func (d *PcapDumper) writePacket(data []byte, fromClient bool) {
 		chunk := data[:chunkSize]
 		data = data[chunkSize:]
 
-		// Create fake packet headers
 		eth := &layers.Ethernet{
 			SrcMAC:       net.HardwareAddr{0x00, 0x00, 0x00, 0x00, 0x00, 0x01},
 			DstMAC:       net.HardwareAddr{0x00, 0x00, 0x00, 0x00, 0x00, 0x02},
@@ -176,4 +198,54 @@ func (d *PcapDumper) writePacket(data []byte, fromClient bool) {
 			log.Errorf("failed to write packet: %v", err)
 		}
 	}
+}
+
+// pcapConn is a wrapper around net.Conn that dumps raw traffic.
+type pcapConn struct {
+	net.Conn
+	dumper       *PcapDumper
+	isClientConn bool
+	rawDumping   bool
+	mu           sync.Mutex
+}
+
+func (c *pcapConn) DisableRawDump() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.rawDumping {
+		log.Debugf("Disabling raw dump for %v", c.Conn.RemoteAddr())
+		c.rawDumping = false
+	}
+}
+
+func (c *pcapConn) Read(b []byte) (n int, err error) {
+	n, err = c.Conn.Read(b)
+	c.mu.Lock()
+	dump := c.rawDumping
+	c.mu.Unlock()
+	if dump && n > 0 {
+		c.dumper.writePacket(b[:n], c.isClientConn)
+	}
+	return
+}
+
+func (c *pcapConn) Write(b []byte) (n int, err error) {
+	n, err = c.Conn.Write(b)
+	c.mu.Lock()
+	dump := c.rawDumping
+	c.mu.Unlock()
+	if dump && n > 0 {
+		c.dumper.writePacket(b[:n], !c.isClientConn)
+	}
+	return
+}
+
+func (d *PcapDumper) WrapConn(conn net.Conn, isClientConn bool) net.Conn {
+	pc := &pcapConn{
+		Conn:         conn,
+		dumper:       d,
+		isClientConn: isClientConn,
+		rawDumping:   true,
+	}
+	return pc
 }

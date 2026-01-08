@@ -100,6 +100,12 @@ func (c *wrapClientConn) Close() error {
 	return c.closeErr
 }
 
+func (c *wrapClientConn) DisableRawDump() {
+	if d, ok := c.Conn.(interface{ DisableRawDump() }); ok {
+		d.DisableRawDump()
+	}
+}
+
 // wrap tcpConn for remote server
 type wrapServerConn struct {
 	net.Conn
@@ -364,6 +370,13 @@ func (e *entry) httpsDialFirstAttack(res http.ResponseWriter, req *http.Request,
 	}
 
 	// is tls
+	if rd, ok := conn.(interface{ DisableRawDump() }); ok {
+		rd.DisableRawDump()
+	}
+	if rd, ok := cconn.(interface{ DisableRawDump() }); ok {
+		rd.DisableRawDump()
+	}
+
 	f.ConnContext.ClientConn.Tls = true
 	proxy.attacker.httpsTlsDial(req.Context(), cconn, conn)
 }
@@ -414,6 +427,10 @@ func (e *entry) httpsDialLazyAttack(res http.ResponseWriter, req *http.Request, 
 	}
 
 	// is tls
+	if rd, ok := cconn.(interface{ DisableRawDump() }); ok {
+		rd.DisableRawDump()
+	}
+
 	f.ConnContext.ClientConn.Tls = true
 	proxy.attacker.httpsLazyAttack(req.Context(), cconn, req)
 }
